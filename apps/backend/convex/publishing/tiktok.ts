@@ -79,6 +79,8 @@ async function uploadVideoFromUrl(
   sourceUrl: string,
   videoSize: number,
   mimeType: string,
+  // Sends the last chunk, which completes the upload and publishes the video.
+  sendLast: typeof fetch,
 ) {
   const { chunkSize, totalChunkCount } = tiktokChunkPlan(videoSize);
   for (let index = 0; index < totalChunkCount; index += 1) {
@@ -107,7 +109,8 @@ async function uploadVideoFromUrl(
     if (chunkBody.length !== end - start + 1) {
       throw new Error("Media storage returned a truncated video body");
     }
-    const putRes = await fetch(uploadUrl, {
+    const send = index === totalChunkCount - 1 ? sendLast : fetch;
+    const putRes = await send(uploadUrl, {
       method: "PUT",
       headers: {
         "Content-Type": mimeType || "video/mp4",
@@ -205,6 +208,7 @@ export async function publishToTiktok(
       url,
       size,
       primary.mimeType,
+      params.commitFetch ?? fetch,
     );
     return waitForTikTokPublish(
       accessToken,
@@ -220,7 +224,7 @@ export async function publishToTiktok(
       .filter((url): url is string => Boolean(url));
     if (imageUrls.length === 0) throw new Error("TikTok image URL missing");
 
-    const res = await fetch(
+    const res = await (params.commitFetch ?? fetch)(
       "https://open.tiktokapis.com/v2/post/publish/content/init/",
       {
         method: "POST",

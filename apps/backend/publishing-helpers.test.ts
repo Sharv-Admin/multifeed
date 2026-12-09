@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { loadModule } from "./test-utils/load-module.ts";
 import {
+  commitTracker,
   effectiveCaption,
+  failureOutcome,
   interpretTikTokStatus,
   isResumablePublishError,
   missingPublishScopes,
@@ -15,6 +18,8 @@ import {
   tweetIdFromUrl,
   youtubePrivacy,
 } from "./convex/publishing/helpers.ts";
+
+const x = await loadModule("../convex/publishing/x.ts");
 
 test("effectiveCaption prefers the override", () => {
   assert.equal(effectiveCaption("  hello  ", "  override  "), "override");
@@ -141,4 +146,84 @@ test("old X and TikTok tokens are treated as missing publish scopes", () => {
     "media.write",
   ]);
   assert.deepEqual(missingPublishScopes("facebook", []), []);
+});
+
+test("a tweet whose reply is lost is reported unconfirmed, not sent again", async () => {
+  // X creates the tweet, but the reply never arrives.
+  const events: string[] = [];
+  const commit = commitTracker(
+    async () => void events.push("marked"),
+    async () => {
+      events.push("sent");
+      throw new DOMException("The operation timed out", "TimeoutError");
+    },
+  );
+  const error = await x
+    .publishToX({
+      post: { body: "hello" },
+      target: {},
+      account: { username: "acme" },
+      media: [],
+      accessToken: "token",
+      commitFetch: commit.commitFetch,
+    })
+    .catch((caught: unknown) => caught);
+  assert.deepEqual(events, ["marked", "sent"]);
+  assert.equal(failureOutcome(error, commit.state()), "unknown");
+});
+
+test("commit tracker separates refusals from unanswered requests", async () => {
+  for (const [status, expected] of [
+    [201, "accepted"],
+    [400, "rejected"],
+    [429, "rejected"],
+    [408, "sent"],
+    [503, "sent"],
+  ] as const) {
+    const commit = commitTracker(
+      async () => {},
+      async () => new Response(null, { status }),
+    );
+    await commit.commitFetch("https://example.test");
+    assert.equal(commit.state(), expected, `HTTP ${status}`);
+  }
+  const saved = commitTracker(
+    async () => {},
+    async () => new Response("{}"),
+  );
+  saved.checkpointSaved();
+  assert.equal(saved.state(), "not_sent");
+  await saved.commitFetch("https://example.test");
+  saved.checkpointSaved();
+  assert.equal(saved.state(), "recorded");
+  const blocked = commitTracker(
+    async () => {
+      throw new Error("no longer publishing");
+    },
+    async () => {
+      throw new Error("must not send");
+    },
+  );
+  await assert.rejects(
+    blocked.commitFetch("https://example.test"),
+    /no longer publishing/,
+  );
+  assert.equal(blocked.state(), "not_sent");
+});
+
+test("failure outcome resumes only when the platform can be asked", () => {
+  const error = new Error("boom");
+  const instagram = { kind: "instagram", creationId: "container-1" } as const;
+  const xMedia = { kind: "x", mediaIds: ["media-1"] } as const;
+  assert.equal(failureOutcome(error, "sent", instagram), "resume");
+  assert.equal(failureOutcome(error, "sent", xMedia), "unknown");
+  assert.equal(failureOutcome(error, "accepted"), "unknown");
+  // After accepting, a verifiable platform's own verdict stands.
+  assert.equal(failureOutcome(error, "accepted", instagram), "failed");
+  assert.equal(failureOutcome(error, "rejected", xMedia), "failed");
+  assert.equal(failureOutcome(error, "not_sent"), "failed");
+  assert.equal(
+    failureOutcome(new ResumablePublishError("processing"), "not_sent"),
+    "resume",
+  );
 });

@@ -40,8 +40,9 @@ type GraphResponse = {
 async function graphFetch(
   url: string,
   init: RequestInit,
+  send: typeof fetch = fetch,
 ): Promise<GraphResponse> {
-  const res = await fetch(url, {
+  const res = await send(url, {
     ...init,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -186,20 +187,24 @@ async function publishFacebookReel(
   }
 
   // Finishing starts encoding/publication; do not wait for video_status=ready first.
-  const finished = await graphFetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      upload_phase: "finish",
-      video_id: attempt.videoId,
-      video_state: "PUBLISHED",
-      description: effectiveCaption(post.body, target.bodyOverride),
-      ...(target.platformSettings?.title
-        ? { title: target.platformSettings.title }
-        : {}),
-      access_token: accessToken,
-    }),
-  });
+  const finished = await graphFetch(
+    endpoint,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        upload_phase: "finish",
+        video_id: attempt.videoId,
+        video_state: "PUBLISHED",
+        description: effectiveCaption(post.body, target.bodyOverride),
+        ...(target.platformSettings?.title
+          ? { title: target.platformSettings.title }
+          : {}),
+        access_token: accessToken,
+      }),
+    },
+    params.commitFetch,
+  );
   if (finished.success !== true) {
     throw new Error("Facebook reel publication was not accepted");
   }
@@ -231,11 +236,15 @@ export async function publishToFacebook(
   }
 
   if (post.kind === "text" && media.length === 0) {
-    const data = await graphFetch(`${GRAPH}/${pageId}/feed`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ message: body, access_token: accessToken }),
-    });
+    const data = await graphFetch(
+      `${GRAPH}/${pageId}/feed`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ message: body, access_token: accessToken }),
+      },
+      params.commitFetch,
+    );
     const id = data.id ?? data.post_id;
     if (!id) throw new Error("Facebook: no post id returned");
     return facebookPublished(
@@ -322,15 +331,19 @@ export async function publishToFacebook(
           );
         await new Promise((resolve) => setTimeout(resolve, 5000));
       }
-      const finish = await graphFetch(`${GRAPH}/${pageId}/video_stories`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          upload_phase: "finish",
-          video_id: videoId,
-          access_token: accessToken,
-        }),
-      });
+      const finish = await graphFetch(
+        `${GRAPH}/${pageId}/video_stories`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            upload_phase: "finish",
+            video_id: videoId,
+            access_token: accessToken,
+          }),
+        },
+        params.commitFetch,
+      );
       const id = finish.post_id ?? videoId;
       return facebookPublished(
         id,
@@ -349,14 +362,18 @@ export async function publishToFacebook(
       }),
     });
     if (!photo.id) throw new Error("Facebook story photo upload failed");
-    const published = await graphFetch(`${GRAPH}/${pageId}/photo_stories`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        photo_id: photo.id,
-        access_token: accessToken,
-      }),
-    });
+    const published = await graphFetch(
+      `${GRAPH}/${pageId}/photo_stories`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          photo_id: photo.id,
+          access_token: accessToken,
+        }),
+      },
+      params.commitFetch,
+    );
     const id = published.post_id ?? photo.id;
     return facebookPublished(
       id,
@@ -371,16 +388,20 @@ export async function publishToFacebook(
       throw new Error("Facebook image post requires media");
     if (media.length === 1) {
       const url = mediaUrl(media[0]!);
-      const data = await graphFetch(`${GRAPH}/${pageId}/photos`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          url,
-          access_token: accessToken,
-          published: "true",
-          caption: body,
-        }),
-      });
+      const data = await graphFetch(
+        `${GRAPH}/${pageId}/photos`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            url,
+            access_token: accessToken,
+            published: "true",
+            caption: body,
+          }),
+        },
+        params.commitFetch,
+      );
       const id = data.post_id ?? data.id;
       if (!id) throw new Error("Facebook photo: no id");
       return facebookPublished(
@@ -412,11 +433,15 @@ export async function publishToFacebook(
     uploaded.forEach((id, i) =>
       qs.set(`attached_media[${i}]`, JSON.stringify({ media_fbid: id })),
     );
-    const data = await graphFetch(`${GRAPH}/${pageId}/feed`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: qs,
-    });
+    const data = await graphFetch(
+      `${GRAPH}/${pageId}/feed`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: qs,
+      },
+      params.commitFetch,
+    );
     const id = data.id ?? data.post_id;
     if (!id) throw new Error("Facebook carousel publish failed");
     return facebookPublished(
@@ -431,15 +456,19 @@ export async function publishToFacebook(
     const m = media[0];
     if (!m) throw new Error("Video required");
     const url = mediaUrl(m);
-    const data = await graphFetch(`${GRAPH}/${pageId}/videos`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        file_url: url,
-        description: body,
-        access_token: accessToken,
-      }),
-    });
+    const data = await graphFetch(
+      `${GRAPH}/${pageId}/videos`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          file_url: url,
+          description: body,
+          access_token: accessToken,
+        }),
+      },
+      params.commitFetch,
+    );
     const id = data.id;
     if (!id) throw new Error("Facebook video: no id");
     return facebookPublished(
@@ -484,14 +513,18 @@ export async function publishToInstagram(
   }
 
   async function publishContainer(creationId: string): Promise<string> {
-    const data = await graphFetch(`${GRAPH}/${igUserId}/media_publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        creation_id: creationId,
-        access_token: accessToken,
-      }),
-    });
+    const data = await graphFetch(
+      `${GRAPH}/${igUserId}/media_publish`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          creation_id: creationId,
+          access_token: accessToken,
+        }),
+      },
+      params.commitFetch,
+    );
     if (!data.id) throw new Error("Instagram publish failed");
     return data.id;
   }

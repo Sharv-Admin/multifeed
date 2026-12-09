@@ -1,6 +1,7 @@
 "use client";
 
 import { api } from "@convex/_generated/api";
+import { canRetryTarget } from "@convex/postConfig";
 import {
   ArrowUpRight,
   Calendar,
@@ -143,7 +144,7 @@ function PostTableRow({
   post: PostListItem;
   retrying: boolean;
 }) {
-  const canRetry = post.targets.some((target) => target.status === "failed");
+  const canRetry = post.targets.some(canRetryTarget);
   const permalinks = post.targets.filter((target) => target.platformPermalink);
   const FormatIcon =
     POST_FORMATS.find((format) => format.id === post.kind)?.icon ?? File;

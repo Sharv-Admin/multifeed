@@ -10,6 +10,8 @@ export type PublishInput = {
   accessToken: string;
   existingAttempt?: PublishAttempt;
   saveAttempt?: (attempt: PublishAttempt) => Promise<void>;
+  /** Use for the request that can make the post visible on the platform. */
+  commitFetch?: typeof fetch;
 };
 
 export type PublishedPost = { platformPostId: string; permalink?: string };
@@ -114,6 +116,86 @@ export function isResumablePublishError(error: unknown) {
     error instanceof ResumablePublishError ||
     (error instanceof Error && "resumable" in error && error.resumable === true)
   );
+}
+
+export const OUTCOME_UNKNOWN_MESSAGE =
+  "The platform did not confirm this post, so it may already be live. Check the account before posting it again.";
+
+/** Checkpoints a resumed publish can use to ask the platform what happened. */
+const VERIFIABLE_ATTEMPTS = new Set<PublishAttempt["kind"]>([
+  "instagram",
+  "threads",
+  "tiktok",
+  "youtube",
+  "facebook_reel_video",
+]);
+
+export function canVerifyOutcome(attempt?: PublishAttempt) {
+  return (
+    attempt != null &&
+    (Boolean(attempt.platformPostId) || VERIFIABLE_ATTEMPTS.has(attempt.kind))
+  );
+}
+
+/**
+ * not_sent: the request that can make the post visible has not gone out.
+ * sent: it went out with no clear answer (network error, timeout, 5xx).
+ * accepted: the platform answered 2xx. rejected: it refused the request.
+ * recorded: a checkpoint was saved after it, so its result is known.
+ */
+export type CommitState =
+  | "not_sent"
+  | "sent"
+  | "accepted"
+  | "rejected"
+  | "recorded";
+
+/**
+ * Wraps the request that can make a post visible. `markSent` must persist that
+ * it is going out first, so a crash before the reply is saved is detectable.
+ */
+export function commitTracker(
+  markSent: () => Promise<void>,
+  send: typeof fetch = fetch,
+) {
+  let state: CommitState = "not_sent";
+  let marked: Promise<void> | undefined;
+  const commitFetch = (async (input, init) => {
+    await (marked ??= markSent());
+    state = "sent";
+    const res = await send(input, init);
+    if (res.ok) state = "accepted";
+    // Any 4xx except a timeout means the platform refused the request.
+    else if (res.status >= 400 && res.status < 500 && res.status !== 408)
+      state = "rejected";
+    return res;
+  }) as typeof fetch;
+  return {
+    commitFetch,
+    state: () => state,
+    checkpointSaved: () => {
+      if (state === "sent" || state === "accepted") state = "recorded";
+    },
+  };
+}
+
+/**
+ * What a failed publish attempt means. Once the platform may have published
+ * the post, sending it again could post twice: resume only when the saved
+ * checkpoint lets the platform be asked what happened.
+ */
+export function failureOutcome(
+  error: unknown,
+  commit: CommitState,
+  attempt?: PublishAttempt,
+) {
+  const verifiable = canVerifyOutcome(attempt);
+  if (commit === "sent" && verifiable) return "resume" as const;
+  if ((commit === "sent" || commit === "accepted") && !verifiable)
+    return "unknown" as const;
+  return isResumablePublishError(error)
+    ? ("resume" as const)
+    : ("failed" as const);
 }
 
 const REQUIRED_PUBLISH_SCOPES: Record<string, string[]> = {

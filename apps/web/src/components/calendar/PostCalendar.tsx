@@ -2,6 +2,7 @@
 
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
+import { canRetryTarget } from "@convex/postConfig";
 import type {
   DateSelectArg,
   DatesSetArg,
@@ -575,9 +576,7 @@ function PostDetailsCard({
             <div className="flex flex-wrap gap-2 pt-1">
               {selectedPost.status !== "publishing" &&
                 selectedPost.status !== "archived" &&
-                selectedPost.targets.some(
-                  (target) => target.status === "failed",
-                ) && (
+                selectedPost.targets.some(canRetryTarget) && (
                   <Button disabled={retrying} onClick={() => void onRetry()}>
                     {retrying ? "Retrying…" : "Retry failed"}
                   </Button>

@@ -74,6 +74,7 @@ async function resumeYoutubeUpload(
   asset: Doc<"mediaAssets">,
   accessToken: string,
   saveAttempt: PublishInput["saveAttempt"],
+  send: typeof fetch,
 ): Promise<PublishedPost | null> {
   const size = asset.sizeBytes;
   const statusRes = await fetch(uploadUrl, {
@@ -135,7 +136,7 @@ async function resumeYoutubeUpload(
   const body =
     dl.status === 200 && received > 0 ? dropBytes(dl.body, received) : dl.body;
 
-  const putRes = await fetch(uploadUrl, {
+  const putRes = await send(uploadUrl, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -177,6 +178,7 @@ export async function publishToYoutube(
       asset,
       accessToken,
       saveAttempt,
+      params.commitFetch ?? fetch,
     );
     if (resumed) return resumed;
     // The session expired or is unusable — start a fresh one below.
@@ -245,7 +247,7 @@ export async function publishToYoutube(
   if (!dl.ok) throw new Error(`Video download failed: ${dl.status}`);
   if (!dl.body) throw new Error("Video download returned an empty body");
 
-  const putRes = await fetch(uploadUrl, {
+  const putRes = await (params.commitFetch ?? fetch)(uploadUrl, {
     method: "PUT",
     headers: {
       "Content-Type": asset.mimeType || "video/mp4",
