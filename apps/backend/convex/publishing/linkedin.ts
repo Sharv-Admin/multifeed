@@ -4,6 +4,7 @@ import type { PublishInput, PublishedPost } from "./helpers";
 import { LINKEDIN_VERSION } from "./apiVersions";
 import {
   effectiveCaption,
+  httpError,
   linkedinAuthorUrn,
   linkedinVisibility,
   publishedFromAttempt,
@@ -87,8 +88,9 @@ async function initializeUpload(
     json.value?.uploadInstructions?.[0]?.uploadUrl ?? json.value?.uploadUrl;
   const urn = json.value?.video ?? json.value?.image;
   if (!res.ok || !uploadUrl || !urn) {
-    throw new Error(
+    throw httpError(
       extractError(json, `LinkedIn initializeUpload failed: ${res.status}`),
+      res.status,
     );
   }
   return { uploadUrl, urn };
@@ -110,8 +112,9 @@ async function uploadImage(
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(
+    throw httpError(
       `LinkedIn image upload failed: ${res.status} ${text.slice(0, 500)}`,
+      res.status,
     );
   }
 }
@@ -158,8 +161,9 @@ async function uploadVideo(
     });
     if (!upload.ok) {
       const text = await upload.text().catch(() => "");
-      throw new Error(
+      throw httpError(
         `LinkedIn video upload failed: ${upload.status} ${text.slice(0, 500)}`,
+        upload.status,
       );
     }
     const etag = upload.headers.get("etag");
@@ -183,8 +187,9 @@ async function uploadVideo(
   );
   if (!finalize.ok) {
     const json = await parseJson<Record<string, unknown>>(finalize);
-    throw new Error(
+    throw httpError(
       extractError(json, `LinkedIn finalizeUpload failed: ${finalize.status}`),
+      finalize.status,
     );
   }
 }
@@ -287,7 +292,10 @@ export async function publishToLinkedIn(
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         if (!source.ok)
-          throw new Error(`Media download failed: ${source.status}`);
+          throw httpError(
+            `Media download failed: ${source.status}`,
+            source.status,
+          );
         const bytes = new Uint8Array(await source.arrayBuffer());
         const { uploadUrl, urn } = await initializeUpload(
           accessToken,
@@ -328,7 +336,10 @@ export async function publishToLinkedIn(
   const json = await parseJson<{ id?: string; message?: string }>(res);
   const id = res.headers.get("x-restli-id") ?? json.id;
   if ((!res.ok && res.status !== 201) || !id) {
-    throw new Error(extractError(json, `LinkedIn post failed: ${res.status}`));
+    throw httpError(
+      extractError(json, `LinkedIn post failed: ${res.status}`),
+      res.status,
+    );
   }
   const permalink = `https://www.linkedin.com/feed/update/${encodeURIComponent(id)}`;
   await saveAttempt?.({

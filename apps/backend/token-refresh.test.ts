@@ -233,11 +233,93 @@ for (const failure of [
       fixture.tables.connectedAccounts![0]!.status,
       failure === "invalid_grant" ? "expired" : "active",
     );
-    assert.equal(fixture.tables.postTargets![0]!.status, "failed");
-    assert.equal(
-      fixture.tables.postTargets![0]!.failureCode,
-      failure === "invalid_grant" ? "no_token" : "token_refresh_failed",
+    const row = fixture.tables.postTargets![0]!;
+    if (failure === "invalid_grant") {
+      assert.equal(row.status, "failed");
+      assert.equal(row.failureCode, "no_token");
+      assert.deepEqual(fixture.jobs, []);
+    } else {
+      // A temporary refresh failure is queued for an automatic retry.
+      assert.equal(row.status, "scheduled");
+      assert.equal(row.autoRetries, 1);
+      assert.deepEqual(
+        fixture.jobs.map((job) => job.delay),
+        [60_000],
+      );
+    }
+  });
+}
+
+for (const [failure, expected] of [
+  ["rate limit", "scheduled"],
+  ["lost reply", "failed"],
+] as const) {
+  test(`publish ${failure} on the final request is ${expected === "scheduled" ? "retried later" : "not sent again"}`, async (t) => {
+    setup(t);
+    let requests = 0;
+    globalThis.fetch = async () => {
+      requests += 1;
+      // A rate limit means Facebook refused the post; a lost reply may hide one.
+      if (failure === "lost reply") throw new TypeError("fetch failed");
+      return Response.json(
+        { error: { code: 4, message: "Application request limit reached" } },
+        { status: 400 },
+      );
+    };
+    const fixture = testDatabase({
+      posts: [
+        {
+          _id: "post-1",
+          teamId: "team-1",
+          status: "publishing",
+          body: "QA",
+          kind: "text",
+        },
+      ],
+      postTargets: [
+        {
+          _id: "target-1",
+          teamId: "team-1",
+          postId: "post-1",
+          connectedAccountId: "account-1",
+          platform: "facebook",
+          status: "scheduled",
+          attempts: 0,
+          updatedAt: 1,
+        },
+      ],
+      connectedAccounts: [
+        {
+          _id: "account-1",
+          teamId: "team-1",
+          platform: "facebook",
+          providerAccountId: "qa-page",
+          status: "active",
+          scopes: ["pages_manage_posts"],
+          encryptedAccessToken: await cryptoModule.encryptSecret("access"),
+        },
+      ],
+    });
+    const call = async (reference: any, args: any) => {
+      const name = getFunctionName(reference).split(":")[1]!;
+      if (!publishing[name]) throw new Error(`Unexpected function ${name}`);
+      return publishing[name]._handler(fixture.ctx, args);
+    };
+    await actions.publishOneTarget._handler(
+      { runQuery: call, runMutation: call },
+      { postId: "post-1", targetId: "target-1" },
     );
-    assert.deepEqual(fixture.jobs, []);
+    const row = fixture.tables.postTargets![0]!;
+    assert.equal(requests, 1);
+    assert.equal(row.status, expected);
+    if (expected === "scheduled") {
+      assert.deepEqual(
+        fixture.jobs.map((job) => job.delay),
+        [60_000],
+      );
+    } else {
+      assert.equal(row.failureCode, "outcome_unknown");
+      assert.deepEqual(fixture.jobs, []);
+    }
   });
 }

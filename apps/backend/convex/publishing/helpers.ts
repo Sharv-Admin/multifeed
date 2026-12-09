@@ -121,6 +121,24 @@ export function isResumablePublishError(error: unknown) {
 export const OUTCOME_UNKNOWN_MESSAGE =
   "The platform did not confirm this post, so it may already be live. Check the account before posting it again.";
 
+/** An Error that keeps the HTTP status, so a temporary failure can be retried. */
+export function httpError(message: string, status: number) {
+  return Object.assign(new Error(message), { status });
+}
+
+/** Network failures, timeouts, 408, 429 and 5xx may succeed if tried later. */
+export function isTransientPublishError(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const status = (error as { status?: unknown }).status;
+  if (typeof status === "number")
+    return status === 408 || status === 429 || status >= 500;
+  // fetch itself failed (DNS, dropped connection) or its timeout fired.
+  return (
+    (error instanceof TypeError && error.message === "fetch failed") ||
+    error.name === "TimeoutError"
+  );
+}
+
 /** Checkpoints a resumed publish can use to ask the platform what happened. */
 const VERIFIABLE_ATTEMPTS = new Set<PublishAttempt["kind"]>([
   "instagram",

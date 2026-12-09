@@ -5,6 +5,8 @@ import {
   commitTracker,
   effectiveCaption,
   failureOutcome,
+  httpError,
+  isTransientPublishError,
   interpretTikTokStatus,
   isResumablePublishError,
   missingPublishScopes,
@@ -226,4 +228,46 @@ test("failure outcome resumes only when the platform can be asked", () => {
     failureOutcome(new ResumablePublishError("processing"), "not_sent"),
     "resume",
   );
+});
+
+test("only temporary failures are retried automatically", async () => {
+  for (const status of [408, 429, 500, 503]) {
+    assert.equal(isTransientPublishError(httpError("boom", status)), true);
+  }
+  for (const status of [200, 400, 401, 403, 404]) {
+    assert.equal(isTransientPublishError(httpError("boom", status)), false);
+  }
+  assert.equal(isTransientPublishError(new TypeError("fetch failed")), true);
+  assert.equal(
+    isTransientPublishError(new DOMException("timed out", "TimeoutError")),
+    true,
+  );
+  assert.equal(
+    isTransientPublishError(new TypeError("Cannot read properties")),
+    false,
+  );
+  assert.equal(isTransientPublishError(new Error("Video required")), false);
+
+  // Meta reports rate limits with a 4xx and an error code.
+  const meta = await loadModule("../convex/publishing/meta.ts");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ error: { code: 4, message: "Request limit reached" } }),
+      { status: 400 },
+    )) as typeof fetch;
+  try {
+    const error = await meta
+      .publishToFacebook({
+        post: { body: "hello", kind: "text" },
+        target: {},
+        account: { providerAccountId: "page-1" },
+        media: [],
+        accessToken: "token",
+      })
+      .catch((caught: unknown) => caught);
+    assert.equal(isTransientPublishError(error), true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

@@ -817,6 +817,7 @@ export const reschedule = mutation({
         ctx.db.patch("postTargets", target._id, {
           scheduledFor: args.scheduledFor,
           status: "scheduled",
+          autoRetries: undefined,
           updatedAt: now,
         }),
       );
@@ -861,6 +862,7 @@ export const retryFailed = mutation({
             ? target.publishAttempt
             : undefined,
           resumeAt: undefined,
+          autoRetries: undefined,
           scheduledFor: now,
           updatedAt: now,
         }),

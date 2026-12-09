@@ -3,6 +3,7 @@
 import type { PublishInput, PublishedPost } from "./helpers";
 import {
   effectiveCaption,
+  httpError,
   interpretTikTokStatus,
   ResumablePublishError,
   tiktokChunkPlan,
@@ -115,7 +116,7 @@ async function uploadVideoFromUrl(
         end + 1,
       );
     } else {
-      throw new Error(`Video download failed: ${source.status}`);
+      throw httpError(`Video download failed: ${source.status}`, source.status);
     }
     if (chunkBody.length !== end - start + 1) {
       throw new Error("Media storage returned a truncated video body");
@@ -133,8 +134,9 @@ async function uploadVideoFromUrl(
     } as RequestInit);
     if (!putRes.ok && putRes.status !== 206) {
       const text = await putRes.text().catch(() => "");
-      throw new Error(
+      throw httpError(
         `TikTok video upload failed: ${putRes.status} ${text.slice(0, 500)}`,
+        putRes.status,
       );
     }
   }
@@ -204,9 +206,10 @@ export async function publishToTiktok(
       !initJson.data?.publish_id ||
       !initJson.data.upload_url
     ) {
-      throw new Error(
+      throw httpError(
         initJson.error?.message ??
           `TikTok video init failed: ${initRes.status}`,
+        initRes.status,
       );
     }
 
@@ -263,8 +266,9 @@ export async function publishToTiktok(
     );
     const json = (await res.json().catch(() => ({}))) as TikTokInitResponse;
     if (!res.ok || !json.data?.publish_id) {
-      throw new Error(
+      throw httpError(
         json.error?.message ?? `TikTok photo init failed: ${res.status}`,
+        res.status,
       );
     }
     await saveAttempt?.({ kind: "tiktok", publishId: json.data.publish_id });

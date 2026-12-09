@@ -4,6 +4,7 @@ import type { Doc } from "../_generated/dataModel";
 import type { PublishInput, PublishedPost } from "./helpers";
 import {
   effectiveCaption,
+  httpError,
   publishedFromAttempt,
   ResumablePublishError,
   youtubePrivacy,
@@ -51,8 +52,9 @@ async function finishUpload(
     throw new ResumablePublishError("YouTube upload is still incomplete");
   }
   if (!putRes.ok || !putJson.id) {
-    throw new Error(
+    throw httpError(
       putJson.error?.message ?? `YouTube upload failed: ${putRes.status}`,
+      putRes.status,
     );
   }
   const permalink = `https://www.youtube.com/watch?v=${putJson.id}`;
@@ -128,7 +130,7 @@ async function resumeYoutubeUpload(
         : { "accept-encoding": "identity" },
     signal: AbortSignal.timeout(TIMEOUT),
   });
-  if (!dl.ok) throw new Error(`Video download failed: ${dl.status}`);
+  if (!dl.ok) throw httpError(`Video download failed: ${dl.status}`, dl.status);
   if (!dl.body) throw new Error("Video download returned an empty body");
 
   // A 206 honors the Range; a 200 sends the whole object, so skip the bytes
@@ -235,7 +237,7 @@ export async function publishToYoutube(
     } catch {
       if (text) msg = `${msg} ${text.slice(0, 800)}`;
     }
-    throw new Error(msg);
+    throw httpError(msg, initRes.status);
   }
 
   const uploadUrl = initRes.headers.get("Location");
@@ -244,7 +246,7 @@ export async function publishToYoutube(
   await saveAttempt?.({ kind: "youtube", uploadStarted: true, uploadUrl });
 
   const dl = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT) });
-  if (!dl.ok) throw new Error(`Video download failed: ${dl.status}`);
+  if (!dl.ok) throw httpError(`Video download failed: ${dl.status}`, dl.status);
   if (!dl.body) throw new Error("Video download returned an empty body");
 
   const putRes = await (params.commitFetch ?? fetch)(uploadUrl, {

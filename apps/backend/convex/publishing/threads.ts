@@ -4,6 +4,7 @@ import type { PublishInput, PublishedPost } from "./helpers";
 import { THREADS_GRAPH } from "./apiVersions";
 import {
   effectiveCaption,
+  httpError,
   publishedFromAttempt,
   ResumablePublishError,
 } from "./helpers";
@@ -36,7 +37,7 @@ async function gfetch(
       json.error_message ??
       json.message ??
       `HTTP ${res.status}`;
-    throw new Error(String(msg));
+    throw httpError(String(msg), res.status);
   }
   return json;
 }

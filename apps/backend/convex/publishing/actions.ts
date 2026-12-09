@@ -15,6 +15,7 @@ import { LINKEDIN_VERSION, META_GRAPH, THREADS_GRAPH } from "./apiVersions";
 import {
   commitTracker,
   failureOutcome,
+  isTransientPublishError,
   linkedinAuthorUrn,
   OUTCOME_UNKNOWN_MESSAGE,
   type PublishAttempt,
@@ -320,15 +321,24 @@ export const publishOneTarget = internalAction({
                 errorMessage: message,
               });
             }
-            await ctx.runMutation(internal.publishing.markTargetFailed, {
-              targetId: target._id,
-              failureCode: isTokenRefreshRejected(error)
-                ? "no_token"
-                : "token_refresh_failed",
-              failureMessage: isTokenRefreshRejected(error)
-                ? "Reconnect this account and try again"
-                : "Could not refresh this account's token. Try again.",
-            });
+            // A temporary refresh failure is tried again shortly.
+            const retrying =
+              !isTokenRefreshRejected(error) &&
+              (await ctx.runMutation(internal.publishing.scheduleTargetRetry, {
+                targetId: target._id,
+                failureMessage: "Could not refresh this account's token.",
+              }));
+            if (!retrying) {
+              await ctx.runMutation(internal.publishing.markTargetFailed, {
+                targetId: target._id,
+                failureCode: isTokenRefreshRejected(error)
+                  ? "no_token"
+                  : "token_refresh_failed",
+                failureMessage: isTokenRefreshRejected(error)
+                  ? "Reconnect this account and try again"
+                  : "Could not refresh this account's token. Try again.",
+              });
+            }
             await ctx.runMutation(internal.publishing.reconcilePostStatus, {
               postId: post._id,
             });
@@ -486,12 +496,28 @@ export const publishOneTarget = internalAction({
           failureMessage: OUTCOME_UNKNOWN_MESSAGE,
         });
       } else {
-        console.error(`[publishing] publish failed ${args.targetId}:`, message);
-        await ctx.runMutation(internal.publishing.markTargetFailed, {
-          targetId: args.targetId,
-          failureCode: "publish_failed",
-          failureMessage: message.slice(0, 1000),
-        });
+        // Nothing visible went out, so a temporary failure can be tried again.
+        const sent = commit.state();
+        const retrying =
+          (sent === "not_sent" || sent === "rejected") &&
+          isTransientPublishError(error) &&
+          (await ctx.runMutation(internal.publishing.scheduleTargetRetry, {
+            targetId: args.targetId,
+            failureMessage: message.slice(0, 900),
+          }));
+        if (retrying) {
+          console.error(`[publishing] retrying ${args.targetId}:`, message);
+        } else {
+          console.error(
+            `[publishing] publish failed ${args.targetId}:`,
+            message,
+          );
+          await ctx.runMutation(internal.publishing.markTargetFailed, {
+            targetId: args.targetId,
+            failureCode: "publish_failed",
+            failureMessage: message.slice(0, 1000),
+          });
+        }
       }
     } finally {
       await ctx.runMutation(internal.publishing.reconcilePostStatus, {
