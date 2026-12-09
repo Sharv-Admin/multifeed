@@ -5,6 +5,7 @@ import type { Doc } from "../_generated/dataModel";
 import { META_GRAPH } from "./apiVersions";
 import {
   effectiveCaption,
+  httpError,
   publishedFromAttempt,
   ResumablePublishError,
 } from "./helpers";
@@ -64,7 +65,8 @@ async function graphFetch(
     } else {
       console.error(`[meta] Graph error ${new URL(url).pathname}: ${message}`);
     }
-    throw new Error(message);
+    // Meta reports app and page rate limits (codes 4, 80004) with a 4xx.
+    throw httpError(message, code === 4 || code === 80004 ? 429 : res.status);
   }
   return json;
 }
@@ -275,8 +277,9 @@ export async function publishToFacebook(
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         if (!uploadRes.ok) {
-          throw new Error(
+          throw httpError(
             `Facebook story video upload failed: ${uploadRes.status}`,
+            uploadRes.status,
           );
         }
       };

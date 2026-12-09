@@ -35,6 +35,8 @@ const accountValidator = v.object({
 const BATCH = 100;
 const STALE_PUBLISH_MS = 12 * 60 * 1000;
 const MAX_PUBLISH_ATTEMPTS = 40;
+/** Wait before each automatic retry of a temporary failure. */
+const AUTO_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 
 async function loadTargets(ctx: MutationCtx, postId: Doc<"posts">["_id"]) {
   return await ctx.db
@@ -85,6 +87,9 @@ async function scheduleTargets(
     if (target.status === "published" || target.status === "skipped") continue;
     if (target.status === "failed") continue;
     const resumeDue = target.resumeAt != null && target.resumeAt <= now;
+    // Waiting for an automatic retry after a temporary failure.
+    if (target.status === "scheduled" && target.resumeAt != null && !resumeDue)
+      continue;
     if (
       target.status === "publishing" &&
       target.attempts > 0 &&
@@ -206,6 +211,9 @@ export const claimTargetForPublish = internalMutation({
     const now = Date.now();
     // A resumable checkpoint may opt back in before the stale window ends.
     const resumeDue = target.resumeAt != null && target.resumeAt <= now;
+    // Waiting for an automatic retry after a temporary failure.
+    if (target.status === "scheduled" && target.resumeAt != null && !resumeDue)
+      return "busy";
     if (
       target.status === "publishing" &&
       target.attempts > 0 &&
@@ -350,6 +358,36 @@ export const savePublishAttempt = internalMutation({
       updatedAt: Date.now(),
     });
     return null;
+  },
+});
+
+/**
+ * Queue a target that hit a temporary failure, before anything visible was
+ * sent, for another attempt. Returns false once its retries are used up.
+ */
+export const scheduleTargetRetry = internalMutation({
+  args: { targetId: v.id("postTargets"), failureMessage: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const target = await ctx.db.get("postTargets", args.targetId);
+    if (!target || target.status !== "publishing") return false;
+    const retries = target.autoRetries ?? 0;
+    const delay = AUTO_RETRY_DELAYS_MS[retries];
+    if (delay === undefined) return false;
+    const now = Date.now();
+    await ctx.db.patch("postTargets", args.targetId, {
+      status: "scheduled",
+      autoRetries: retries + 1,
+      resumeAt: now + delay,
+      failureMessage: `Trying again automatically after a temporary problem: ${args.failureMessage}`,
+      updatedAt: now,
+    });
+    await ctx.scheduler.runAfter(
+      delay,
+      internal.publishing.actions.publishOneTarget,
+      { postId: target.postId, targetId: args.targetId },
+    );
+    return true;
   },
 });
 

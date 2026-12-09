@@ -4,6 +4,7 @@ import type { PublishInput, PublishedPost } from "./helpers";
 import type { Doc } from "../_generated/dataModel";
 import {
   effectiveCaption,
+  httpError,
   publishedFromAttempt,
   ResumablePublishError,
   tweetIdFromUrl,
@@ -16,7 +17,10 @@ async function downloadBytes(
 ): Promise<{ bytes: Uint8Array; mimeType: string }> {
   const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok)
-    throw new Error(`Media download failed: ${res.status} ${res.statusText}`);
+    throw httpError(
+      `Media download failed: ${res.status} ${res.statusText}`,
+      res.status,
+    );
   const mimeType =
     res.headers.get("content-type") ?? "application/octet-stream";
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -89,8 +93,9 @@ async function uploadImageToX(
   });
   const json = await parseJson<Record<string, unknown>>(res);
   if (!res.ok)
-    throw new Error(
+    throw httpError(
       extractXError(json, `X image upload failed: ${res.status}`),
+      res.status,
     );
   return mediaIdFrom(json, `X image upload failed: ${res.status}`);
 }
@@ -117,8 +122,9 @@ async function uploadVideoToX(
   });
   const initJson = await parseJson<Record<string, unknown>>(initRes);
   if (!initRes.ok)
-    throw new Error(
+    throw httpError(
       extractXError(initJson, `X video INIT failed: ${initRes.status}`),
+      initRes.status,
     );
   const mediaId = mediaIdFrom(
     initJson,
@@ -169,8 +175,9 @@ async function uploadVideoToX(
     );
     if (!appendRes.ok) {
       const json = await parseJson<Record<string, unknown>>(appendRes);
-      throw new Error(
+      throw httpError(
         extractXError(json, `X video APPEND failed: ${appendRes.status}`),
+        appendRes.status,
       );
     }
     segmentIndex += 1;
@@ -186,11 +193,12 @@ async function uploadVideoToX(
   );
   const finalizeJson = await parseJson<Record<string, unknown>>(finalizeRes);
   if (!finalizeRes.ok) {
-    throw new Error(
+    throw httpError(
       extractXError(
         finalizeJson,
         `X video FINALIZE failed: ${finalizeRes.status}`,
       ),
+      finalizeRes.status,
     );
   }
 
@@ -256,8 +264,9 @@ async function waitForXVideo(
       };
     }>(statusRes);
     if (!statusRes.ok) {
-      throw new Error(
+      throw httpError(
         extractXError(statusJson, `X video STATUS failed: ${statusRes.status}`),
+        statusRes.status,
       );
     }
     const info = statusJson.processing_info ?? statusJson.data?.processing_info;
@@ -359,7 +368,10 @@ export async function publishToX(params: PublishInput): Promise<PublishedPost> {
   }>(res);
 
   if (!res.ok || !json.data?.id) {
-    throw new Error(extractXError(json, `X post failed: ${res.status}`));
+    throw httpError(
+      extractXError(json, `X post failed: ${res.status}`),
+      res.status,
+    );
   }
 
   const id = json.data.id;

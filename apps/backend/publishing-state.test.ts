@@ -181,6 +181,44 @@ test("a sent publish that keeps stalling ends unconfirmed", async () => {
   assert.equal(fixture.tables.postTargets![0]!.failureCode, "outcome_unknown");
 });
 
+test("a temporary failure is retried a few times, never early", async () => {
+  const fixture = testDatabase({
+    posts: [{ ...post, status: "publishing" }],
+    postTargets: [{ ...target, status: "publishing", attempts: 1 }],
+  });
+  const targetRow = () => fixture.tables.postTargets![0]!;
+  const retry = () =>
+    publishing.scheduleTargetRetry._handler(fixture.ctx, {
+      targetId: "target-1",
+      failureMessage: "X post failed: 503",
+    });
+  for (const delay of [60_000, 300_000, 900_000]) {
+    assert.equal(await retry(), true);
+    assert.equal(targetRow().status, "scheduled");
+    assert.ok(targetRow().resumeAt > Date.now());
+    assert.equal(fixture.jobs.at(-1)!.delay, delay);
+    // Neither the sweep nor a stray job may start it before its time.
+    const jobs = fixture.jobs.length;
+    await publishing.publishPost._handler(fixture.ctx, { postId: "post-1" });
+    assert.equal(fixture.jobs.length, jobs);
+    assert.equal(
+      await publishing.claimTargetForPublish._handler(fixture.ctx, {
+        targetId: "target-1",
+      }),
+      "busy",
+    );
+    targetRow().resumeAt = Date.now() - 1;
+    assert.equal(
+      await publishing.claimTargetForPublish._handler(fixture.ctx, {
+        targetId: "target-1",
+      }),
+      "claimed",
+    );
+  }
+  assert.equal(await retry(), false);
+  assert.equal(targetRow().status, "publishing");
+});
+
 test("old draft jobs and future schedules never fan out", async () => {
   for (const candidate of [
     { ...post, status: "draft" },
