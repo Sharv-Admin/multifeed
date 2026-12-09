@@ -1,5 +1,5 @@
 import type { Doc, Id } from "@convex/_generated/dataModel";
-import { POST_KIND_PLATFORMS } from "@convex/postConfig";
+import { MAX_X_IMAGES, POST_KIND_PLATFORMS } from "@convex/postConfig";
 import { Image, Smartphone, SquarePen, VideoCamera } from "@honeyicons/react";
 export { POST_KIND_PLATFORMS } from "@convex/postConfig";
 
@@ -82,6 +82,8 @@ export const accountSupportsPostKind = (
   // Multi-image posts are published as carousels, which some accounts don't
   // support even though they accept a single image.
   if (kind === "image" && (mediaCount ?? 1) > 1) {
+    if (account.platform === "x" && (mediaCount ?? 1) > MAX_X_IMAGES)
+      return false;
     return account.capabilities.includes("carousel");
   }
   return account.capabilities.includes(kind);

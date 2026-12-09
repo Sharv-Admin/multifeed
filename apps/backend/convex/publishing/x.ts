@@ -2,6 +2,7 @@
 
 import type { PublishInput, PublishedPost } from "./helpers";
 import type { Doc } from "../_generated/dataModel";
+import { MAX_X_IMAGES } from "../postConfig";
 import {
   effectiveCaption,
   publishedFromAttempt,
@@ -319,9 +320,13 @@ export async function publishToX(params: PublishInput): Promise<PublishedPost> {
       await waitForXVideo(mediaId, accessToken, 0);
     }
   } else if (!mediaIds?.length && media.length > 0) {
-    const toUpload = media.slice(0, 4);
+    if (media.length > MAX_X_IMAGES) {
+      throw new Error(
+        `X posts can include up to ${MAX_X_IMAGES} images. Remove some images or choose other accounts.`,
+      );
+    }
     const ids: string[] = [];
-    for (const m of toUpload) {
+    for (const m of media) {
       ids.push(
         await uploadMediaToX(m, accessToken, async (mediaId) => {
           await saveAttempt?.({ kind: "x", mediaIds: [...ids, mediaId] });
