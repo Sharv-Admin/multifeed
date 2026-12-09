@@ -253,3 +253,39 @@ test("retry and reschedule leave a delivery that may be live alone", async () =>
     else process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID = prior;
   }
 });
+
+test(
+  "a failed TikTok status check resumes instead of failing the post",
+  {
+    timeout: 5000,
+  },
+  async () => {
+    // The video is already with TikTok; a failed check says nothing about it.
+    const tiktok = await loadModule("../convex/publishing/tiktok.ts");
+    const realFetch = globalThis.fetch;
+    try {
+      for (const respond of [
+        async () => new Response("{}", { status: 503 }),
+        async () => new Response("{}", { status: 401 }),
+        async () => {
+          throw new TypeError("fetch failed");
+        },
+      ]) {
+        globalThis.fetch = respond as typeof fetch;
+        await assert.rejects(
+          tiktok.publishToTiktok({
+            post: { body: "hello" },
+            target: {},
+            account: { username: "acme" },
+            media: [],
+            accessToken: "token",
+            existingAttempt: { kind: "tiktok", publishId: "publish-1" },
+          }),
+          (error: Error & { resumable?: boolean }) => error.resumable === true,
+        );
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  },
+);

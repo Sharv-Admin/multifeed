@@ -42,7 +42,18 @@ async function waitForTikTokPublish(
         body: JSON.stringify({ publish_id: publishId }),
         signal: AbortSignal.timeout(TIMEOUT),
       },
-    );
+    ).catch((error: unknown) => {
+      throw new ResumablePublishError(
+        `TikTok status check failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+    // A failed check says nothing about the post, which TikTok may still
+    // publish: check again later instead of failing it or polling blindly.
+    if (!res.ok) {
+      throw new ResumablePublishError(
+        `TikTok status check failed: HTTP ${res.status}`,
+      );
+    }
     const json = (await res.json().catch(() => ({}))) as TikTokStatusResponse;
     const status = interpretTikTokStatus(json.data?.status);
     if (status === "complete") {
