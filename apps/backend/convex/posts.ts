@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 import {
   canRetryTarget,
   MAX_MEDIA_ASSETS_PER_POST,
+  MAX_X_IMAGES,
   MAX_TARGETS_PER_POST,
   POST_KIND_PLATFORMS,
 } from "./postConfig";
@@ -298,6 +299,7 @@ function accountSupportsKind(
     return mediaKind != null && account.capabilities.includes(mediaKind);
   }
   if (kind === "image" && assets.length > 1) {
+    if (account.platform === "x" && assets.length > MAX_X_IMAGES) return false;
     return account.capabilities.includes("carousel");
   }
   return account.capabilities.includes(kind);

@@ -196,6 +196,88 @@ test("old draft jobs and future schedules never fan out", async () => {
   }
 });
 
+test("X never receives more images than it can post", async () => {
+  // X takes four images; a fifth would be dropped without telling anyone.
+  const prior = process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID;
+  process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID = "qa-project";
+  try {
+    const images = Array.from({ length: 5 }, (_, i) => ({
+      _id: `image-${i}`,
+      teamId: "team-1",
+      kind: "image",
+      mimeType: "image/png",
+      status: "ready",
+      publicUrl: `https://media.test/${i}.png`,
+    }));
+    const fixture = testDatabase({
+      connectedAccounts: [
+        {
+          _id: "account-1",
+          teamId: "team-1",
+          platform: "x",
+          username: "acme",
+          status: "active",
+          scopes: ["tweet.write", "media.write"],
+          capabilities: ["text", "image", "carousel", "video"],
+        },
+      ],
+      mediaAssets: images,
+    });
+    const ctx = {
+      ...fixture.ctx,
+      auth: {
+        getUserIdentity: async () => ({
+          subject: "user-1",
+          tokenIdentifier: "qa-token",
+          role: "authenticated",
+          project_id: "qa-project",
+          selected_team_id: "team-1",
+          is_anonymous: false,
+          is_restricted: false,
+        }),
+      },
+    };
+    const draft = (count: number) =>
+      posts.create._handler(ctx, {
+        body: "hello",
+        kind: "image",
+        timezone: "UTC",
+        status: "draft",
+        mediaAssetIds: images.slice(0, count).map((image) => image._id),
+        targets: [{ connectedAccountId: "account-1" }],
+      });
+    await assert.rejects(draft(5), /does not support/);
+    await draft(4);
+
+    // Posts saved before this check must fail clearly, not post four images.
+    const x = await loadModule("../convex/publishing/x.ts");
+    const realFetch = globalThis.fetch;
+    let requests = 0;
+    globalThis.fetch = (async () => {
+      requests += 1;
+      throw new Error("must not upload");
+    }) as typeof fetch;
+    try {
+      await assert.rejects(
+        x.publishToX({
+          post: { body: "hello" },
+          target: {},
+          account: { username: "acme" },
+          media: images,
+          accessToken: "token",
+        }),
+        /up to 4 images/,
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.equal(requests, 0);
+  } finally {
+    if (prior === undefined) delete process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID;
+    else process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID = prior;
+  }
+});
+
 test("retry and reschedule leave a delivery that may be live alone", async () => {
   const prior = process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID;
   process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID = "qa-project";

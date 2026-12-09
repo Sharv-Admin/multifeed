@@ -2,6 +2,7 @@
 
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
+import { MAX_X_IMAGES } from "@convex/postConfig";
 import {
   ArrowUpRight,
   Calendar,
@@ -463,6 +464,10 @@ function PostComposerForm({
   const compatibleAccounts = activeAccounts.filter((account) =>
     accountSupportsPostKind(account, postKind, storyMediaKind, media.length),
   );
+  const xHiddenByImageLimit =
+    postKind === "image" &&
+    media.length > MAX_X_IMAGES &&
+    activeAccounts.some((account) => account.platform === "x");
 
   const selectedAccountIds = (() => {
     const compatibleIds = new Set<string>(
@@ -728,6 +733,12 @@ function PostComposerForm({
                   </div>
                 )}
               </div>
+              {xHiddenByImageLimit && (
+                <p className="text-sm text-muted-foreground">
+                  X allows up to {MAX_X_IMAGES} images, so X accounts are
+                  hidden.
+                </p>
+              )}
             </div>
             <div>
               {activeAccounts.length === 0 ? (
