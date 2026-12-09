@@ -110,6 +110,77 @@ test("known provider checkpoint resumes while unknown stale outcome fails safely
   assert.deepEqual(unknown.jobs, []);
 });
 
+test("a sent publish with no saved result is not sent again", async () => {
+  const sent = {
+    ...target,
+    status: "publishing",
+    publishCommitStartedAt: 1,
+  };
+  const unverifiable = testDatabase({
+    posts: [{ ...post, status: "publishing" }],
+    postTargets: [
+      { ...sent, publishAttempt: { kind: "x", mediaIds: ["media-1"] } },
+    ],
+  });
+  assert.equal(
+    await publishing.claimTargetForPublish._handler(unverifiable.ctx, {
+      targetId: "target-1",
+    }),
+    "done",
+  );
+  assert.equal(unverifiable.tables.postTargets![0]!.status, "failed");
+  assert.equal(
+    unverifiable.tables.postTargets![0]!.failureCode,
+    "outcome_unknown",
+  );
+  // A container id lets the resume ask Instagram whether it went live.
+  const verifiable = testDatabase({
+    posts: [{ ...post, status: "publishing" }],
+    postTargets: [
+      {
+        ...sent,
+        platform: "instagram",
+        publishAttempt: { kind: "instagram", creationId: "container-1" },
+      },
+    ],
+  });
+  assert.equal(
+    await publishing.claimTargetForPublish._handler(verifiable.ctx, {
+      targetId: "target-1",
+    }),
+    "resume",
+  );
+});
+
+test("a sent publish that keeps stalling ends unconfirmed", async () => {
+  const fixture = testDatabase({
+    posts: [{ ...post, status: "publishing" }],
+    postTargets: [
+      {
+        ...target,
+        platform: "facebook",
+        status: "publishing",
+        attempts: 40,
+        publishCommitStartedAt: 1,
+        publishAttempt: {
+          kind: "facebook_reel_video",
+          videoId: "video-1",
+          uploadUrl: "https://upload.test",
+          finishRequested: true,
+        },
+      },
+    ],
+  });
+  assert.equal(
+    await publishing.markTargetResumable._handler(fixture.ctx, {
+      targetId: "target-1",
+      resumeAt: 2,
+    }),
+    false,
+  );
+  assert.equal(fixture.tables.postTargets![0]!.failureCode, "outcome_unknown");
+});
+
 test("old draft jobs and future schedules never fan out", async () => {
   for (const candidate of [
     { ...post, status: "draft" },
@@ -125,7 +196,7 @@ test("old draft jobs and future schedules never fan out", async () => {
   }
 });
 
-test("retry schedules failed targets only and preserves provider checkpoints", async () => {
+test("retry and reschedule leave a delivery that may be live alone", async () => {
   const prior = process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID;
   process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID = "qa-project";
   try {
@@ -136,6 +207,12 @@ test("retry schedules failed targets only and preserves provider checkpoints", a
         { ...target, status: "failed", publishAttempt: checkpoint },
         { ...target, _id: "already-published", status: "published" },
         { ...target, _id: "skipped-target", status: "skipped" },
+        {
+          ...target,
+          _id: "maybe-live",
+          status: "failed",
+          failureCode: "outcome_unknown",
+        },
       ],
     });
     const ctx = {
@@ -158,7 +235,7 @@ test("retry schedules failed targets only and preserves provider checkpoints", a
     );
     assert.deepEqual(
       fixture.tables.postTargets!.map((row) => row.status),
-      ["scheduled", "published", "skipped"],
+      ["scheduled", "published", "skipped", "failed"],
     );
     assert.deepEqual(
       fixture.tables.postTargets![0]!.publishAttempt,
@@ -166,6 +243,11 @@ test("retry schedules failed targets only and preserves provider checkpoints", a
     );
     assert.equal(fixture.tables.posts![0]!.status, "scheduled");
     assert.equal(fixture.jobs.length, 1);
+    await posts.reschedule._handler(ctx, {
+      postId: "post-1",
+      scheduledFor: Date.now() + 3600000,
+    });
+    assert.equal(fixture.tables.postTargets![3]!.status, "failed");
   } finally {
     if (prior === undefined) delete process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID;
     else process.env.NEXT_PUBLIC_HEXCLAVE_PROJECT_ID = prior;

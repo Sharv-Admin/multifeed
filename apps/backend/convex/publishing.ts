@@ -11,6 +11,10 @@ import schema, { publishAttempt, targetClaimStatus } from "./schema";
 import { mediaAssetOutputValidator } from "./media/r2";
 import { MAX_MEDIA_ASSETS_PER_POST, MAX_TARGETS_PER_POST } from "./postConfig";
 import { serializeScope } from "./writeGuards";
+import {
+  canVerifyOutcome,
+  OUTCOME_UNKNOWN_MESSAGE,
+} from "./publishing/helpers";
 
 const postValidator = v.object({
   ...schema.tables.posts.validator.fields,
@@ -212,6 +216,24 @@ export const claimTargetForPublish = internalMutation({
     }
     if (target.status === "failed") return "done";
     const hasAttempt = target.publishAttempt != null;
+    if (
+      target.status === "publishing" &&
+      target.attempts > 0 &&
+      target.publishCommitStartedAt != null &&
+      !canVerifyOutcome(target.publishAttempt)
+    ) {
+      // The visible request went out but its result was never saved, and this
+      // platform cannot be asked what happened: sending it again could post twice.
+      await ctx.db.patch("postTargets", args.targetId, {
+        status: "failed",
+        failureCode: "outcome_unknown",
+        failureMessage: OUTCOME_UNKNOWN_MESSAGE,
+        resumeAt: undefined,
+        attempts: target.attempts + 1,
+        updatedAt: now,
+      });
+      return "done";
+    }
     if (target.status === "publishing" && target.attempts > 0 && hasAttempt) {
       await ctx.db.patch("postTargets", args.targetId, {
         attempts: target.attempts + 1,
@@ -225,7 +247,7 @@ export const claimTargetForPublish = internalMutation({
         status: "failed",
         failureCode: "stale_publish",
         failureMessage:
-          "This publish timed out after the network may have already accepted it. Check the account before retrying.",
+          "Publishing was interrupted before the post was sent. Retry to publish it.",
         publishAttempt: undefined,
         resumeAt: undefined,
         attempts: target.attempts + 1,
@@ -243,6 +265,7 @@ export const claimTargetForPublish = internalMutation({
       publishAttempt: target.publishAttempt?.platformPostId
         ? target.publishAttempt
         : undefined,
+      publishCommitStartedAt: undefined,
       resumeAt: undefined,
       updatedAt: now,
     });
@@ -330,6 +353,24 @@ export const savePublishAttempt = internalMutation({
   },
 });
 
+/** Persist that the request that can make the post visible is going out. */
+export const markPublishCommitStarted = internalMutation({
+  args: { targetId: v.id("postTargets") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const target = await ctx.db.get("postTargets", args.targetId);
+    if (!target || target.status !== "publishing") {
+      throw new Error("Publish target is no longer publishing; not sending");
+    }
+    const now = Date.now();
+    await ctx.db.patch("postTargets", args.targetId, {
+      publishCommitStartedAt: now,
+      updatedAt: now,
+    });
+    return null;
+  },
+});
+
 /**
  * Arm a resumable target for a near-term retry. Returns false when the target
  * already reached a terminal state or exhausted its attempt budget (in which
@@ -345,11 +386,16 @@ export const markTargetResumable = internalMutation({
     const target = await ctx.db.get("postTargets", args.targetId);
     if (!target || target.status !== "publishing") return false;
     if (target.attempts >= MAX_PUBLISH_ATTEMPTS) {
+      // Once the visible request went out, the post may already be live.
+      const commitSent = target.publishCommitStartedAt != null;
       await ctx.db.patch("postTargets", args.targetId, {
         status: "failed",
-        failureCode: "publish_attempts_exceeded",
-        failureMessage:
-          "Publishing kept getting interrupted by the platform. Check the account before retrying.",
+        failureCode: commitSent
+          ? "outcome_unknown"
+          : "publish_attempts_exceeded",
+        failureMessage: commitSent
+          ? OUTCOME_UNKNOWN_MESSAGE
+          : "Publishing kept getting interrupted by the platform. Check the account before retrying.",
         publishAttempt: target.publishAttempt?.platformPostId
           ? target.publishAttempt
           : undefined,
@@ -384,6 +430,7 @@ export const markTargetPublished = internalMutation({
       failureCode: undefined,
       failureMessage: undefined,
       publishAttempt: undefined,
+      publishCommitStartedAt: undefined,
       updatedAt: Date.now(),
     });
     return null;

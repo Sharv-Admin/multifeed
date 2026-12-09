@@ -386,6 +386,8 @@ export default defineSchema({
     failureCode: v.optional(v.string()),
     failureMessage: v.optional(v.string()),
     publishAttempt: v.optional(publishAttempt),
+    /** Set just before sending the request that can make the post visible. */
+    publishCommitStartedAt: v.optional(v.number()),
     /** When set, a resumable target may be retried before the stale window. */
     resumeAt: v.optional(v.number()),
     attempts: v.number(),

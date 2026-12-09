@@ -338,15 +338,18 @@ export async function publishToX(params: PublishInput): Promise<PublishedPost> {
   const replyId = tweetIdFromUrl(target.referenceUrl);
   if (replyId) payload.reply = { in_reply_to_tweet_id: replyId };
 
-  const res = await fetch("https://api.x.com/2/tweets", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
+  const res = await (params.commitFetch ?? fetch)(
+    "https://api.x.com/2/tweets",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  );
 
   const json = await parseJson<{
     data?: { id?: string };

@@ -23,8 +23,9 @@ type ThreadsResponse = {
 async function gfetch(
   url: string,
   init: RequestInit,
+  send: typeof fetch = fetch,
 ): Promise<ThreadsResponse> {
-  const res = await fetch(url, {
+  const res = await send(url, {
     ...init,
     signal: AbortSignal.timeout(TIMEOUT),
   });
@@ -65,14 +66,18 @@ export async function publishToThreads(
   }
 
   async function publishContainer(creationId: string): Promise<string> {
-    const data = await gfetch(`${GRAPH}/${userId}/threads_publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        creation_id: creationId,
-        access_token: accessToken,
-      }),
-    });
+    const data = await gfetch(
+      `${GRAPH}/${userId}/threads_publish`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          creation_id: creationId,
+          access_token: accessToken,
+        }),
+      },
+      params.commitFetch,
+    );
     if (!data.id) throw new Error("Threads publish failed");
     return data.id;
   }

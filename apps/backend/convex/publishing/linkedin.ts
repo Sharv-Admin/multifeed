@@ -316,12 +316,15 @@ export async function publishToLinkedIn(
     isReshareDisabledByAuthor: false,
   };
 
-  const res = await fetch("https://api.linkedin.com/rest/posts", {
-    method: "POST",
-    headers: headers(accessToken, { "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  const res = await (params.commitFetch ?? fetch)(
+    "https://api.linkedin.com/rest/posts",
+    {
+      method: "POST",
+      headers: headers(accessToken, { "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    },
+  );
   const json = await parseJson<{ id?: string; message?: string }>(res);
   const id = res.headers.get("x-restli-id") ?? json.id;
   if ((!res.ok && res.status !== 201) || !id) {

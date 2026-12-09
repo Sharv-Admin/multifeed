@@ -1,5 +1,6 @@
 import { type Infer, v } from "convex/values";
 import {
+  canRetryTarget,
   MAX_MEDIA_ASSETS_PER_POST,
   MAX_TARGETS_PER_POST,
   POST_KIND_PLATFORMS,
@@ -67,6 +68,7 @@ const listTargetValidator = v.object({
   username: v.optional(v.string()),
   displayName: v.optional(v.string()),
   hasCustomCaption: v.boolean(),
+  failureCode: v.optional(v.string()),
   failureMessage: v.optional(v.string()),
   platformPermalink: v.optional(v.string()),
 });
@@ -452,6 +454,7 @@ async function enrichListPosts(ctx: QueryCtx, posts: Doc<"posts">[]) {
         username: account?.username,
         displayName: account?.displayName,
         hasCustomCaption: Boolean(target.bodyOverride),
+        failureCode: target.failureCode,
         failureMessage: target.failureMessage,
         platformPermalink: target.platformPermalink,
       };
@@ -806,6 +809,8 @@ export const reschedule = mutation({
     const targetUpdates = [];
     for (const target of targets) {
       if (target.status === "published") continue;
+      // Moving the post must not re-send a delivery that may already be live.
+      if (target.status === "failed" && !canRetryTarget(target)) continue;
       targetUpdates.push(
         ctx.db.patch("postTargets", target._id, {
           scheduledFor: args.scheduledFor,
@@ -837,9 +842,9 @@ export const retryFailed = mutation({
 
     const now = Date.now();
     const targets = await loadTargets(ctx, args.postId);
-    const failed = targets.filter((target) => target.status === "failed");
+    const failed = targets.filter(canRetryTarget);
     if (failed.length === 0) {
-      fail("CONFLICT", "There are no failed deliveries to retry");
+      fail("CONFLICT", "There are no failed deliveries that can be retried");
     }
 
     await Promise.all(

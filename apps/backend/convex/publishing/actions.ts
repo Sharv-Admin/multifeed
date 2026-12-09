@@ -13,8 +13,11 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { decryptSecret } from "../oauth/crypto";
 import { LINKEDIN_VERSION, META_GRAPH, THREADS_GRAPH } from "./apiVersions";
 import {
-  isResumablePublishError,
+  commitTracker,
+  failureOutcome,
   linkedinAuthorUrn,
+  OUTCOME_UNKNOWN_MESSAGE,
+  type PublishAttempt,
   type PublishInput,
   type PublishedPost,
 } from "./helpers";
@@ -205,6 +208,12 @@ export const publishOneTarget = internalAction({
       return null;
     }
 
+    const commit = commitTracker(async () => {
+      await ctx.runMutation(internal.publishing.markPublishCommitStarted, {
+        targetId: args.targetId,
+      });
+    });
+    let latestAttempt: PublishAttempt | undefined;
     try {
       const post = await ctx.runQuery(internal.publishing.getPostForPublish, {
         postId: args.postId,
@@ -346,6 +355,7 @@ export const publishOneTarget = internalAction({
       // it, and reclaimed targets carrying a platformPostId dedupe to a
       // no-op publish instead of creating a duplicate.
       const existingAttempt = target.publishAttempt ?? undefined;
+      latestAttempt = existingAttempt;
       const saveAttempt: PublishInput["saveAttempt"] = async (attempt) => {
         // A lost checkpoint can cause a duplicate post on resume — retry once
         // for transient failures, then propagate so the publish aborts rather
@@ -357,6 +367,8 @@ export const publishOneTarget = internalAction({
               targetId: target._id,
               attempt,
             });
+            latestAttempt = attempt;
+            commit.checkpointSaved();
             return;
           } catch (error) {
             lastError = error;
@@ -410,6 +422,7 @@ export const publishOneTarget = internalAction({
         accessToken,
         existingAttempt,
         saveAttempt,
+        commitFetch: commit.commitFetch,
       });
 
       await ctx.runMutation(internal.publishing.markTargetPublished, {
@@ -441,7 +454,8 @@ export const publishOneTarget = internalAction({
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (isResumablePublishError(error)) {
+      const outcome = failureOutcome(error, commit.state(), latestAttempt);
+      if (outcome === "resume") {
         console.error(
           `[publishing] publish still in progress ${args.targetId}:`,
           message,
@@ -460,6 +474,17 @@ export const publishOneTarget = internalAction({
             { postId: args.postId, targetId: args.targetId },
           );
         }
+      } else if (outcome === "unknown") {
+        // The platform may have published it: never send it again on its own.
+        console.error(
+          `[publishing] publish outcome unknown ${args.targetId}:`,
+          message,
+        );
+        await ctx.runMutation(internal.publishing.markTargetFailed, {
+          targetId: args.targetId,
+          failureCode: "outcome_unknown",
+          failureMessage: OUTCOME_UNKNOWN_MESSAGE,
+        });
       } else {
         console.error(`[publishing] publish failed ${args.targetId}:`, message);
         await ctx.runMutation(internal.publishing.markTargetFailed, {
