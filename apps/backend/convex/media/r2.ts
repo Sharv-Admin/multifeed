@@ -1,3 +1,5 @@
+import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { R2 } from "@convex-dev/r2";
 import { v } from "convex/values";
 import { components } from "../_generated/api";
@@ -58,12 +60,69 @@ export const publicMediaAssetValidator = v.object({
 
 type MediaAssetDoc = DataModel["mediaAssets"]["document"];
 
+function previewPath(id: MediaAssetDoc["_id"]) {
+  return `/api/media/preview/${encodeURIComponent(id)}`;
+}
+
 export function toPublicMediaAsset(doc: MediaAssetDoc) {
   const publicAsset = { ...doc };
+  if (doc.r2Key) {
+    publicAsset.publicUrl =
+      doc.status === "ready" ? previewPath(doc._id) : undefined;
+  }
   delete publicAsset.r2Key;
   delete publicAsset.storageId;
   return publicAsset as Omit<MediaAssetDoc, "r2Key" | "storageId">;
 }
+
+/** Sign each image request after checking the current workspace. A cached reactive
+ * query could keep returning a signature after its expiry. */
+export const issuePreviewUrl = mutation({
+  args: {
+    assetId: v.string(),
+    method: v.union(v.literal("GET"), v.literal("HEAD")),
+  },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { assetId, method }) => {
+    const user = await requireUser(ctx);
+    const id = ctx.db.normalizeId("mediaAssets", assetId);
+    const asset = id && (await ctx.db.get("mediaAssets", id));
+    if (
+      !asset ||
+      asset.teamId !== user.selectedTeamId ||
+      asset.status !== "ready" ||
+      !asset.r2Key
+    ) {
+      return null;
+    }
+    const object = {
+      Bucket: r2.config.bucket,
+      Key: asset.r2Key,
+      ResponseCacheControl: "private, no-store",
+    };
+    return getSignedUrl(
+      r2.client,
+      method === "HEAD"
+        ? new HeadObjectCommand(object)
+        : new GetObjectCommand(object),
+      { expiresIn: 15 * 60 },
+    );
+  },
+});
+
+/** One-record, idempotent repair for ready R2 attachments saved by older releases. */
+export const repairStoredPreviewPath = internalMutation({
+  args: { mediaAssetId: v.id("mediaAssets") },
+  returns: v.boolean(),
+  handler: async (ctx, { mediaAssetId }) => {
+    const asset = await ctx.db.get("mediaAssets", mediaAssetId);
+    if (!asset?.r2Key || asset.status !== "ready") return false;
+    const publicUrl = previewPath(asset._id);
+    if (asset.publicUrl === publicUrl) return false;
+    await ctx.db.patch("mediaAssets", asset._id, { publicUrl });
+    return true;
+  },
+});
 
 async function requireOwnedMediaKey(ctx: QueryCtx | MutationCtx, key: string) {
   const user = await requireUser(ctx);
@@ -200,8 +259,8 @@ export const confirmMediaUpload = mutation({
       fail("NOT_FOUND", "Upload not found");
     }
 
-    // Prefer server-side URL from R2; never trust an arbitrary client URL.
-    const publicUrl = meta.url || meta.link || undefined;
+    // Persist a private app address. R2 signatures are issued when the preview opens.
+    const publicUrl = previewPath(owned._id);
     const sizeBytes = meta.size;
     const mimeType = meta.contentType ?? args.mimeType;
 
