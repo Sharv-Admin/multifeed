@@ -28,4 +28,4 @@ jobs:
       - run: pnpm test
       - name: Web tests
         working-directory: apps/web
-        run: node --experimental-strip-types --test team-workspace.test.ts
+        run: node --experimental-strip-types --test *.test.ts

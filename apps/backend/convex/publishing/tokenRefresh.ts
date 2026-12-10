@@ -116,16 +116,53 @@ async function fetchJson(url: string, init: RequestInit = {}) {
   return { ok: res.ok, json };
 }
 
-async function inspectFacebookPageToken(accessToken: string) {
-  const appId = process.env.META_APP_ID;
-  const appSecret = process.env.META_APP_SECRET;
-  if (!appId || !appSecret) {
-    throw new Error("Convex is missing META_APP_ID or META_APP_SECRET");
+type TokenOperation =
+  | "x_refresh"
+  | "linkedin_refresh"
+  | "youtube_refresh"
+  | "tiktok_refresh"
+  | "meta_exchange"
+  | "meta_inspect";
+
+/**
+ * The website holds the social app keys, so it makes requests that need them
+ * and relays the platform's reply. A non-200 from the website is its own
+ * failure, never a platform rejection.
+ */
+async function websiteTokenRequest(op: TokenOperation, token: string) {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+  const secret = process.env.OAUTH_SERVER_SECRET;
+  if (!appUrl || !secret) {
+    throw new Error(
+      "Convex is missing NEXT_PUBLIC_APP_URL or OAUTH_SERVER_SECRET",
+    );
   }
-  const params = new URLSearchParams({ input_token: accessToken });
-  const { ok, json } = await fetchJson(`${META_GRAPH}/debug_token?${params}`, {
-    headers: { Authorization: `Bearer ${appId}|${appSecret}` },
+  const res = await fetch(new URL("/api/oauth/token-request", appUrl), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ op, token }),
+    signal: AbortSignal.timeout(20_000),
   });
+  if (!res.ok) {
+    throw new Error(
+      `The MultiFeed website could not make the ${op} request (HTTP ${res.status})`,
+    );
+  }
+  const reply = (await res.json()) as {
+    status: number;
+    body?: Record<string, unknown>;
+  };
+  return {
+    ok: reply.status >= 200 && reply.status < 300,
+    json: reply.body ?? {},
+  };
+}
+
+async function inspectFacebookPageToken(accessToken: string) {
+  const { ok, json } = await websiteTokenRequest("meta_inspect", accessToken);
   if (!ok) throw new Error("Facebook Page token inspection failed");
   const data = json.data as
     | { is_valid?: boolean; expires_at?: number }
@@ -142,14 +179,7 @@ async function refreshMetaPageToken(
   userToken: string,
   providerAccountId: string,
 ): Promise<RefreshedToken | null> {
-  const appId = process.env.META_APP_ID;
-  const appSecret = process.env.META_APP_SECRET;
-  if (!appId || !appSecret)
-    throw new Error("Convex is missing META_APP_ID or META_APP_SECRET");
-
-  const exchanged = await fetchJson(
-    `${META_GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(appId)}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(userToken)}`,
-  );
+  const exchanged = await websiteTokenRequest("meta_exchange", userToken);
   if (!exchanged.ok) {
     throwIfRejected(exchanged.json, "Meta rejected this account's token");
   }
@@ -226,23 +256,7 @@ export async function refreshAccessTokenForPlatform(
   }
 
   if (account.platform === "x") {
-    const id = process.env.X_CLIENT_ID;
-    const secret = process.env.X_CLIENT_SECRET;
-    if (!id) throw new Error("Convex is missing X_CLIENT_ID");
-    const body = new URLSearchParams({
-      refresh_token: refreshToken,
-      grant_type: "refresh_token",
-    });
-    if (!secret) body.set("client_id", id);
-    const headers: Record<string, string> = {
-      "Content-Type": "application/x-www-form-urlencoded",
-    };
-    if (secret) headers.Authorization = `Basic ${btoa(`${id}:${secret}`)}`;
-    const { ok, json } = await fetchJson("https://api.x.com/2/oauth2/token", {
-      method: "POST",
-      headers,
-      body,
-    });
+    const { ok, json } = await websiteTokenRequest("x_refresh", refreshToken);
     if (!ok) throwIfRejected(json, "X rejected this account's token");
     if (typeof json.access_token !== "string") return null;
     return {
@@ -259,25 +273,9 @@ export async function refreshAccessTokenForPlatform(
   }
 
   if (account.platform === "linkedin") {
-    const id = process.env.LINKEDIN_CLIENT_ID;
-    const secret = process.env.LINKEDIN_CLIENT_SECRET;
-    if (!id || !secret)
-      throw new Error(
-        "Convex is missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET",
-      );
-    const body = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: id,
-      client_secret: secret,
-    });
-    const { ok, json } = await fetchJson(
-      "https://www.linkedin.com/oauth/v2/accessToken",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body,
-      },
+    const { ok, json } = await websiteTokenRequest(
+      "linkedin_refresh",
+      refreshToken,
     );
     if (!ok) throwIfRejected(json, "LinkedIn rejected this account's token");
     if (typeof json.access_token !== "string") return null;
@@ -299,25 +297,9 @@ export async function refreshAccessTokenForPlatform(
   }
 
   if (account.platform === "youtube") {
-    const id = process.env.GOOGLE_CLIENT_ID;
-    const secret = process.env.GOOGLE_CLIENT_SECRET;
-    if (!id || !secret)
-      throw new Error(
-        "Convex is missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET",
-      );
-    const body = new URLSearchParams({
-      client_id: id,
-      client_secret: secret,
-      refresh_token: refreshToken,
-      grant_type: "refresh_token",
-    });
-    const { ok, json } = await fetchJson(
-      "https://oauth2.googleapis.com/token",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body,
-      },
+    const { ok, json } = await websiteTokenRequest(
+      "youtube_refresh",
+      refreshToken,
     );
     if (!ok) throwIfRejected(json, "Google rejected this account's token");
     if (typeof json.access_token !== "string") return null;
@@ -332,25 +314,9 @@ export async function refreshAccessTokenForPlatform(
   }
 
   if (account.platform === "tiktok") {
-    const key = process.env.TIKTOK_CLIENT_KEY;
-    const secret = process.env.TIKTOK_CLIENT_SECRET;
-    if (!key || !secret)
-      throw new Error(
-        "Convex is missing TIKTOK_CLIENT_KEY or TIKTOK_CLIENT_SECRET",
-      );
-    const body = new URLSearchParams({
-      client_key: key,
-      client_secret: secret,
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    });
-    const { ok, json } = await fetchJson(
-      "https://open.tiktokapis.com/v2/oauth/token/",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body,
-      },
+    const { ok, json } = await websiteTokenRequest(
+      "tiktok_refresh",
+      refreshToken,
     );
     if (!ok) throwIfRejected(json, "TikTok rejected this account's token");
     if (typeof json.access_token !== "string") return null;

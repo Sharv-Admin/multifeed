@@ -10,19 +10,21 @@ const publishing = await loadModule("../convex/publishing.ts");
 const actions = await loadModule("../convex/publishing/actions.ts");
 const cryptoModule = await loadModule("../convex/oauth/crypto.ts");
 const keys = [
-  "GOOGLE_CLIENT_ID",
-  "GOOGLE_CLIENT_SECRET",
-  "X_CLIENT_ID",
-  "X_CLIENT_SECRET",
-  "META_APP_ID",
-  "META_APP_SECRET",
+  "NEXT_PUBLIC_APP_URL",
+  "OAUTH_SERVER_SECRET",
   "TOKEN_ENCRYPTION_KEY",
 ];
+const RELAY_URL = "https://app.test/api/oauth/token-request";
+
+/** The website relays the platform's reply as { status, body }. */
+const relayed = (body: Record<string, unknown>, status = 200) =>
+  Response.json({ status, body });
 
 function setup(t: TestContext) {
   const originalFetch = globalThis.fetch;
   const env = keys.map((key) => [key, process.env[key]] as const);
   for (const key of keys) process.env[key] = "dummy-credential-only";
+  process.env.NEXT_PUBLIC_APP_URL = "https://app.test";
   process.env.TOKEN_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -33,14 +35,10 @@ function setup(t: TestContext) {
   });
 }
 
-for (const [platform, required] of [
-  ["youtube", "GOOGLE_CLIENT_ID"],
-  ["x", "X_CLIENT_ID"],
-  ["instagram", "META_APP_ID"],
-] as const) {
+for (const platform of ["youtube", "x", "instagram"] as const) {
   test(`${platform} missing configuration fails before exposing a refresh token`, async (t) => {
     setup(t);
-    delete process.env[required];
+    delete process.env.NEXT_PUBLIC_APP_URL;
     let calls = 0;
     globalThis.fetch = async () => {
       calls++;
@@ -64,7 +62,7 @@ for (const [status, error] of [
 ] as const) {
   test(`HTTP ${status} ${error} is classified without mistaking temporary failure for revocation`, async (t) => {
     setup(t);
-    globalThis.fetch = async () => Response.json({ error }, { status });
+    globalThis.fetch = async () => relayed({ error }, status);
     if (status === 400) {
       await assert.rejects(
         refresh.refreshAccessTokenForPlatform(
@@ -97,17 +95,38 @@ test("network timeout is not definitive grant rejection", async (t) => {
   );
 });
 
+test("a website failure is never mistaken for the platform revoking the login", async (t) => {
+  setup(t);
+  for (const status of [401, 500]) {
+    globalThis.fetch = async () =>
+      Response.json({ error: "invalid_grant" }, { status });
+    await assert.rejects(
+      refresh.refreshAccessTokenForPlatform({ platform: "x" }, "dummy-refresh"),
+      (failure: unknown) =>
+        failure instanceof Error &&
+        !refresh.isTokenRefreshRejected(failure) &&
+        failure.message.includes(
+          `website could not make the x_refresh request (HTTP ${status})`,
+        ),
+    );
+  }
+});
+
 for (const replacement of [undefined, "rotated-refresh"]) {
   test(`X renewal ${replacement ? "rotates" : "preserves"} its refresh token`, async (t) => {
     setup(t);
     globalThis.fetch = async (url, init) => {
-      assert.equal(String(url), "https://api.x.com/2/oauth2/token");
+      assert.equal(String(url), RELAY_URL);
       assert.equal(init?.method, "POST");
       assert.equal(
-        new URLSearchParams(String(init?.body)).get("refresh_token"),
-        "dummy-refresh",
+        new Headers(init?.headers).get("authorization"),
+        "Bearer dummy-credential-only",
       );
-      return Response.json({
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        op: "x_refresh",
+        token: "dummy-refresh",
+      });
+      return relayed({
         access_token: "fresh-dummy-access",
         expires_in: 3600,
         ...(replacement ? { refresh_token: replacement } : {}),
@@ -163,17 +182,17 @@ for (const failure of [
 ]) {
   test(`publish refresh ${failure} retains the account unless grant is definitively rejected`, async (t) => {
     setup(t);
-    if (failure === "configuration") delete process.env.X_CLIENT_ID;
+    if (failure === "configuration") delete process.env.NEXT_PUBLIC_APP_URL;
     globalThis.fetch = async () => {
       if (failure === "configuration")
         assert.fail("must not call provider without credentials");
       if (failure === "network") throw new Error("fixture network unavailable");
-      return Response.json(
+      return relayed(
         {
           error:
             failure === "invalid_grant" ? "invalid_grant" : "temporary_error",
         },
-        { status: failure === "invalid_grant" ? 400 : Number(failure) },
+        failure === "invalid_grant" ? 400 : Number(failure),
       );
     };
     const fixture = testDatabase({
