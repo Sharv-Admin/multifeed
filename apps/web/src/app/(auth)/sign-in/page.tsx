@@ -181,6 +181,7 @@ export default function SignInPage() {
                 <InputOTPSlot
                   key={index}
                   index={index}
+                  // oxlint-disable-next-line shadcn/no-restyle, shadcn/no-raw-colors -- the sign-in code boxes are styled on purpose
                   className="ml-1.5 size-10 rounded-xl border border-solid border-zinc-300 bg-white text-lg font-semibold text-zinc-950 shadow-sm first:ml-0 data-[active=true]:border-primary data-[active=true]:ring-2 data-[active=true]:ring-primary/20"
                 />
               ))}
