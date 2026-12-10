@@ -216,7 +216,7 @@ test("commit tracker separates refusals from unanswered requests", async () => {
 test("failure outcome resumes only when the platform can be asked", () => {
   const error = new Error("boom");
   const instagram = { kind: "instagram", creationId: "container-1" } as const;
-  const xMedia = { kind: "x", mediaIds: ["media-1"] } as const;
+  const xMedia = { kind: "x" as const, mediaIds: ["media-1"] };
   assert.equal(failureOutcome(error, "sent", instagram), "resume");
   assert.equal(failureOutcome(error, "sent", xMedia), "unknown");
   assert.equal(failureOutcome(error, "accepted"), "unknown");
