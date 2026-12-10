@@ -139,6 +139,25 @@ export function isTransientPublishError(error: unknown) {
   );
 }
 
+/** Only a missing object means re-upload; other storage failures keep their status so temporary ones retry. */
+export function mediaLookupError(filename: string, error: unknown) {
+  const { name, $metadata } = (error ?? {}) as {
+    name?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  const status = $metadata?.httpStatusCode;
+  if (status === 404 || name === "NotFound" || name === "NoSuchKey") {
+    return new Error(
+      `Media file ${filename} is missing from storage. Re-upload it and try again.`,
+    );
+  }
+  return httpError(
+    `Media storage could not check ${filename}${status ? ` (HTTP ${status})` : ""}.`,
+    // No HTTP status means the request itself failed, which is worth retrying.
+    status ?? 503,
+  );
+}
+
 /** Checkpoints a resumed publish can use to ask the platform what happened. */
 const VERIFIABLE_ATTEMPTS = new Set<PublishAttempt["kind"]>([
   "instagram",

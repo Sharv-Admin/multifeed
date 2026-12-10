@@ -16,6 +16,7 @@ import {
   commitTracker,
   failureOutcome,
   isTransientPublishError,
+  mediaLookupError,
   linkedinAuthorUrn,
   OUTCOME_UNKNOWN_MESSAGE,
   type PublishAttempt,
@@ -414,10 +415,8 @@ export const publishOneTarget = internalAction({
                 Key: asset.r2Key,
               }),
             );
-          } catch {
-            throw new Error(
-              `Media file ${asset.filename} is missing from storage. Re-upload it and try again.`,
-            );
+          } catch (error) {
+            throw mediaLookupError(asset.filename, error);
           }
           const publicUrl = await freshMediaUrl(asset.r2Key);
           return { ...asset, publicUrl };

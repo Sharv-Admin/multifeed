@@ -7,6 +7,7 @@ import {
   failureOutcome,
   httpError,
   isTransientPublishError,
+  mediaLookupError,
   interpretTikTokStatus,
   isResumablePublishError,
   missingPublishScopes,
@@ -270,4 +271,37 @@ test("only temporary failures are retried automatically", async () => {
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("only a missing media object asks for a re-upload; other storage failures can retry", () => {
+  const notFound = Object.assign(new Error("NotFound"), {
+    name: "NotFound",
+    $metadata: { httpStatusCode: 404 },
+  });
+  const missing = mediaLookupError("a.jpg", notFound);
+  assert.match(missing.message, /missing from storage/);
+  assert.equal(isTransientPublishError(missing), false);
+
+  const unavailable = Object.assign(new Error("Service Unavailable"), {
+    $metadata: { httpStatusCode: 503 },
+  });
+  assert.equal(
+    isTransientPublishError(mediaLookupError("a.jpg", unavailable)),
+    true,
+  );
+  assert.equal(
+    isTransientPublishError(
+      mediaLookupError("a.jpg", new Error("socket hang up")),
+    ),
+    true,
+  );
+
+  const forbidden = mediaLookupError(
+    "a.jpg",
+    Object.assign(new Error("Forbidden"), {
+      $metadata: { httpStatusCode: 403 },
+    }),
+  );
+  assert.doesNotMatch(forbidden.message, /missing/);
+  assert.equal(isTransientPublishError(forbidden), false);
 });
